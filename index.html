@@ -1,0 +1,838 @@
+<!DOCTYPE html>
+<html lang="ja">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1.0">
+<title>PDF OCR Final</title>
+<style>
+*, *::before, *::after { box-sizing: border-box; margin: 0; padding: 0; }
+body { font-family: -apple-system, BlinkMacSystemFont, 'Segoe UI', sans-serif; background: #f5f5f3; color: #1a1a1a; min-height: 100vh; }
+
+/* Drop screen */
+#drop-screen { padding: 1rem; max-width: 640px; margin: 0 auto; }
+h1 { font-size: 1rem; font-weight: 500; }
+.sub { font-size: 0.75rem; color: #999; }
+#drop-zone {
+  border: 1.5px dashed #ccc; border-radius: 12px; padding: 2rem;
+  text-align: center; cursor: pointer; background: #fff;
+  transition: background 0.15s; margin: 1rem 0;
+}
+#drop-zone:hover, #drop-zone.drag-over { background: #f0f0ee; border-color: #888; }
+#drop-zone input { display: none; }
+.card { background: #fff; border: 0.5px solid #ddd; border-radius: 10px; padding: 1rem; margin-bottom: 1rem; }
+.card-title { font-size: 0.82rem; font-weight: 500; color: #555; margin-bottom: 10px; }
+.lang-grid { display: flex; gap: 8px; flex-wrap: wrap; }
+.lang-label { font-size: 0.8rem; display: flex; align-items: center; gap: 5px; cursor: pointer; }
+.tmpl-item {
+  display: flex; align-items: center; justify-content: space-between;
+  padding: 7px 10px; border: 0.5px solid #eee; border-radius: 7px;
+  margin-bottom: 6px; cursor: pointer; transition: background 0.1s;
+}
+.tmpl-item:hover { background: #f5f5f3; }
+.tmpl-item-name { font-size: 0.85rem; }
+.tmpl-item-meta { font-size: 0.72rem; color: #aaa; display: flex; gap: 8px; align-items: center; }
+.tmpl-del { font-size: 0.72rem; color: #aaa; cursor: pointer; padding: 2px 6px; border: 0.5px solid #ddd; border-radius: 4px; }
+.tmpl-del:hover { color: #c0392b; border-color: #c0392b; }
+
+/* App */
+#app { display: none; height: 100vh; flex-direction: column; }
+#header { padding: 8px 14px; background: #fff; border-bottom: 0.5px solid #e0e0e0; display: flex; align-items: center; gap: 8px; flex-wrap: wrap; flex-shrink: 0; }
+#body { display: flex; flex: 1; overflow: hidden; }
+
+/* Viewer */
+#viewer-pane { width: 52%; border-right: 0.5px solid #e0e0e0; display: flex; flex-direction: column; background: #555; overflow: hidden; }
+#viewer-toolbar { background: #fff; border-bottom: 0.5px solid #e0e0e0; padding: 6px 10px; display: flex; align-items: center; gap: 6px; flex-shrink: 0; flex-wrap: wrap; }
+#canvas-wrap { flex: 1; overflow: auto; display: flex; justify-content: center; padding: 16px; }
+#canvas-container { position: relative; display: inline-block; user-select: none; }
+#pdf-canvas { display: block; }
+#sel-rect { position: absolute; display: none; pointer-events: none; border: 2px solid #4a90d9; background: rgba(74,144,217,0.1); }
+
+/* Result pane */
+#result-pane { flex: 1; display: flex; flex-direction: column; overflow: hidden; min-width: 0; }
+#result-toolbar { background: #fff; border-bottom: 0.5px solid #e0e0e0; padding: 6px 10px; display: flex; align-items: center; gap: 6px; flex-shrink: 0; flex-wrap: wrap; }
+#result-area { flex: 1; overflow: auto; padding: 10px; }
+
+/* Blocks */
+.block { background: #fff; border: 0.5px solid #ddd; border-radius: 8px; margin-bottom: 10px; overflow: hidden; }
+.block-header { padding: 6px 10px; background: #fafaf8; border-bottom: 0.5px solid #eee; display: flex; align-items: center; gap: 6px; font-size: 0.75rem; color: #888; flex-wrap: wrap; }
+.badge { font-size: 0.68rem; padding: 1px 7px; border-radius: 99px; background: #e8f0fe; color: #3367d6; white-space: nowrap; }
+.badge.ocr { background: #fce8b2; color: #b06000; }
+.badge.img { background: #f3e8fd; color: #7b1fa2; }
+.block-actions { margin-left: auto; display: flex; gap: 4px; }
+
+/* Editable table */
+.block table { width: 100%; border-collapse: collapse; font-size: 0.8rem; }
+.block th { padding: 6px 8px; text-align: left; font-weight: 500; border-bottom: 0.5px solid #e8e8e8; color: #555; font-size: 0.72rem; background: #fafaf8; }
+.block td { padding: 0; border-bottom: 0.5px solid #f2f2f2; vertical-align: top; }
+.block tr:last-child td { border-bottom: none; }
+.block tr.excluded td { opacity: 0.35; }
+.block tr.excluded td input { text-decoration: line-through; }
+.block tr.header-row td input { font-weight: 500; background: #f0f4ff; }
+.cell-input {
+  width: 100%; border: none; background: transparent;
+  font-size: 0.8rem; color: #1a1a1a; padding: 6px 8px;
+  font-family: inherit; outline: none; line-height: 1.5;
+}
+.cell-input:focus { background: #fffbe6; }
+.block tr:hover td .cell-input:not(:focus) { background: #fafaf8; }
+.block tr.excluded td .cell-input { color: #aaa; }
+
+/* Pre-process panel */
+.preprocess-panel { border-top: 0.5px solid #eee; padding: 8px 10px; background: #fafaf8; }
+.pp-title { font-size: 0.72rem; color: #aaa; margin-bottom: 6px; font-weight: 500; text-transform: uppercase; letter-spacing: 0.04em; }
+.col-types { display: flex; gap: 6px; flex-wrap: wrap; margin-bottom: 6px; }
+.col-type-item select { font-size: 0.72rem; padding: 2px 6px; border: 0.5px solid #ccc; border-radius: 4px; }
+.pp-actions { display: flex; gap: 6px; flex-wrap: wrap; align-items: center; }
+.pp-hint { font-size: 0.72rem; color: #bbb; }
+
+.block .raw-text { padding: 8px 10px; font-size: 0.8rem; white-space: pre-wrap; color: #444; line-height: 1.6; }
+
+/* Row/column edit controls */
+.row-ctrl { display: flex; gap: 2px; padding: 0 2px; }
+.mini-btn { font-size: 0.62rem; line-height: 1; padding: 3px 5px; border: 0.5px solid #ddd; border-radius: 4px; background: #fff; cursor: pointer; color: #999; }
+.mini-btn:hover { background: #f0f0ee; color: #333; }
+.block th { white-space: nowrap; }
+.th-wrap { display: flex; align-items: center; gap: 4px; }
+.th-label { flex: 1; }
+.col-tools { display: flex; gap: 2px; opacity: 0; transition: opacity 0.1s; }
+.block th:hover .col-tools { opacity: 1; }
+.col-tool { font-size: 0.6rem; line-height: 1; padding: 1px 4px; border: 0.5px solid #ddd; border-radius: 3px; background: #fff; cursor: pointer; color: #999; }
+.col-tool:hover { background: #f0f0ee; color: #333; }
+.col-tool.del:hover { color: #c0392b; border-color: #c0392b; }
+.block td.ctrl-cell { padding: 2px; background: #fafaf8; }
+.block th.corner { background: #fafaf8; }
+
+/* Template modal */
+#tmpl-modal { display: none; position: fixed; inset: 0; background: rgba(0,0,0,0.4); z-index: 1000; align-items: center; justify-content: center; }
+#tmpl-modal.open { display: flex; }
+.modal-box { background: #fff; border-radius: 12px; padding: 1.5rem; min-width: 320px; max-width: 460px; width: 90%; }
+.modal-title { font-size: 0.95rem; font-weight: 500; margin-bottom: 1rem; }
+.modal-input { width: 100%; padding: 7px 10px; border: 0.5px solid #ccc; border-radius: 7px; font-size: 0.85rem; margin-bottom: 0.75rem; }
+.modal-actions { display: flex; gap: 8px; justify-content: flex-end; margin-top: 1rem; }
+
+/* OCR progress */
+#ocr-progress { display: none; position: fixed; bottom: 1.5rem; left: 50%; transform: translateX(-50%); background: #1a1a1a; color: #fff; padding: 10px 20px; border-radius: 10px; font-size: 0.82rem; z-index: 9999; min-width: 260px; text-align: center; }
+#ocr-bar-wrap { height: 3px; background: #444; border-radius: 99px; margin-top: 6px; }
+#ocr-bar { height: 3px; background: #4a90d9; border-radius: 99px; width: 0%; transition: width 0.2s; }
+
+/* Buttons */
+.btn { font-size: 0.78rem; padding: 4px 10px; border: 0.5px solid #ccc; border-radius: 6px; background: #fff; cursor: pointer; color: #1a1a1a; transition: background 0.1s; white-space: nowrap; }
+.btn:hover { background: #f0f0ee; }
+.btn-primary { background: #1a1a1a; color: #fff; border-color: #1a1a1a; }
+.btn-primary:hover { background: #333; }
+.btn-sm { font-size: 0.72rem; padding: 2px 8px; }
+.sep { width: 0.5px; height: 18px; background: #ddd; flex-shrink: 0; }
+#hint { color: #888; font-size: 0.78rem; padding: 2rem 1rem; text-align: center; line-height: 1.8; }
+#mode-badge { font-size: 0.72rem; padding: 2px 8px; border-radius: 99px; background: #e8f0fe; color: #3367d6; white-space: nowrap; }
+#mode-badge.ocr { background: #fce8b2; color: #b06000; }
+#mode-badge.img { background: #f3e8fd; color: #7b1fa2; }
+</style>
+</head>
+<body>
+
+<!-- Drop screen -->
+<div id="drop-screen">
+  <div style="padding:0.5rem 0 1rem;">
+    <h1>PDF / 画像 OCR 抽出</h1>
+    <p class="sub">範囲選択抽出 · スキャンPDF · 画像対応 · 前処理 · テンプレート · Excel/クリップボード出力</p>
+  </div>
+
+  <div id="drop-zone" onclick="document.getElementById('file-input').click()">
+    <input type="file" id="file-input" accept=".pdf,image/*">
+    <div style="font-size:1.8rem;margin-bottom:6px;">📄</div>
+    <p style="font-size:0.88rem;color:#666;">クリックまたはドラッグ&ドロップ</p>
+    <p style="font-size:0.73rem;color:#bbb;margin-top:4px;">PDF · PNG · JPG · WebP 対応 — データはブラウザ外に出ません</p>
+  </div>
+
+  <div class="card">
+    <div class="card-title">OCR言語（スキャンPDF・画像用）</div>
+    <div class="lang-grid">
+      <label class="lang-label"><input type="checkbox" id="lang-jpn" checked> 日本語</label>
+      <label class="lang-label"><input type="checkbox" id="lang-eng" checked> 英語</label>
+      <label class="lang-label"><input type="checkbox" id="lang-chi"> 中国語</label>
+      <label class="lang-label"><input type="checkbox" id="lang-tha"> タイ語</label>
+      <label class="lang-label"><input type="checkbox" id="lang-ind"> インドネシア語</label>
+      <label class="lang-label"><input type="checkbox" id="lang-kor"> 韓国語</label>
+    </div>
+    <p style="font-size:0.72rem;color:#aaa;margin-top:8px;">※初回のみモデルDL（日本語+英語で約30MB）、以降キャッシュ</p>
+  </div>
+
+  <div class="card">
+    <div class="card-title">保存済みテンプレート</div>
+    <div id="tmpl-load-list"><p style="font-size:0.8rem;color:#aaa;">なし</p></div>
+  </div>
+</div>
+
+<!-- App -->
+<div id="app">
+  <div id="header">
+    <div>
+      <div id="file-name" style="font-size:0.85rem;font-weight:500;"></div>
+      <div class="sub" id="file-info"></div>
+    </div>
+    <div id="mode-badge">テキストレイヤー</div>
+    <div style="margin-left:auto;display:flex;gap:6px;flex-wrap:wrap;">
+      <button class="btn" id="undo-btn" onclick="undo()" title="取り消し (⌘Z)" disabled>↶ 取消</button>
+      <button class="btn" id="redo-btn" onclick="redo()" title="やり直し (⇧⌘Z)" disabled>↷ やり直し</button>
+      <button class="btn" onclick="openTmplModal()">💾 テンプレ保存</button>
+      <button class="btn btn-primary" onclick="exportAllExcel()" id="export-btn" style="display:none;">Excel保存</button>
+      <button class="btn" onclick="clearAll()">クリア</button>
+      <button class="btn" onclick="location.reload()">別のファイル</button>
+    </div>
+  </div>
+
+  <div id="body">
+    <!-- Viewer -->
+    <div id="viewer-pane">
+      <div id="viewer-toolbar">
+        <button class="btn" onclick="changePage(-1)" id="prev-btn" style="display:none;">‹</button>
+        <span id="page-info" style="font-size:0.8rem;color:#555;white-space:nowrap;display:none;"></span>
+        <button class="btn" onclick="changePage(1)" id="next-btn" style="display:none;">›</button>
+        <div class="sep" id="page-sep" style="display:none;"></div>
+        <button class="btn" onclick="changeScale(-0.25)">縮小</button>
+        <span id="scale-info" style="font-size:0.78rem;color:#555;min-width:34px;text-align:center;">150%</span>
+        <button class="btn" onclick="changeScale(0.25)">拡大</button>
+        <div class="sep"></div>
+        <span style="font-size:0.73rem;color:#aaa;">ドラッグで範囲選択</span>
+      </div>
+      <div id="canvas-wrap">
+        <div id="canvas-container">
+          <canvas id="pdf-canvas"></canvas>
+          <div id="sel-rect"></div>
+        </div>
+      </div>
+    </div>
+
+    <!-- Results -->
+    <div id="result-pane">
+      <div id="result-toolbar">
+        <span style="font-size:0.8rem;font-weight:500;color:#555;">抽出結果</span>
+        <div class="sep"></div>
+        <select id="extract-mode" style="font-size:0.78rem;padding:3px 6px;border:0.5px solid #ccc;border-radius:6px;">
+          <option value="table">テーブル</option>
+          <option value="text">テキスト</option>
+        </select>
+      </div>
+      <div id="result-area">
+        <div id="hint">左のファイルをドラッグして範囲を選択してください<br><span style="font-size:0.72rem;">画像ファイルは全体が自動でOCR対象になります</span></div>
+      </div>
+    </div>
+  </div>
+</div>
+
+<!-- Template modal -->
+<div id="tmpl-modal">
+  <div class="modal-box">
+    <div class="modal-title">テンプレートを保存</div>
+    <div style="font-size:0.82rem;color:#555;margin-bottom:6px;">テンプレート名</div>
+    <input class="modal-input" id="tmpl-name-input" placeholder="例：A銀行明細、仕入先B納品書">
+    <div style="font-size:0.75rem;color:#aaa;">現在の列設定・ヘッダー設定を保存します</div>
+    <div class="modal-actions">
+      <button class="btn" onclick="closeTmplModal()">キャンセル</button>
+      <button class="btn btn-primary" onclick="saveTmpl()">保存</button>
+    </div>
+  </div>
+</div>
+
+<!-- OCR progress -->
+<div id="ocr-progress">
+  <div id="ocr-status">OCR処理中…</div>
+  <div id="ocr-bar-wrap"><div id="ocr-bar"></div></div>
+</div>
+
+<script src="https://cdn.jsdelivr.net/npm/xlsx@0.18.5/dist/xlsx.full.min.js"></script>
+<script type="module">
+import * as pdfjsLib from 'https://cdn.jsdelivr.net/npm/pdfjs-dist@4.4.168/build/pdf.min.mjs';
+import Tesseract from 'https://cdn.jsdelivr.net/npm/tesseract.js@5/dist/tesseract.esm.min.js';
+pdfjsLib.GlobalWorkerOptions.workerSrc = 'https://cdn.jsdelivr.net/npm/pdfjs-dist@4.4.168/build/pdf.worker.min.mjs';
+
+/* ── State ── */
+let pdfDoc = null, pageItems = {}, pageMode = {};
+let curPage = 1, scale = 1.5, viewport = null;
+let fileType = 'pdf'; // 'pdf' | 'image'
+let blocks = [];
+let tesseractWorker = null, selectedLangs = [];
+let activeTemplate = null;
+
+const canvas = document.getElementById('pdf-canvas');
+const ctx = canvas.getContext('2d');
+const selRect = document.getElementById('sel-rect');
+const container = document.getElementById('canvas-container');
+
+/* ── Template storage ── */
+const TMPL_KEY = 'pdf_ocr_final_templates';
+function loadTemplates() { try { return JSON.parse(localStorage.getItem(TMPL_KEY)||'[]'); } catch { return []; } }
+function saveTemplates(t) { localStorage.setItem(TMPL_KEY, JSON.stringify(t)); }
+
+function renderTmplLoadList() {
+  const tmpls = loadTemplates();
+  const el = document.getElementById('tmpl-load-list');
+  if (!tmpls.length) { el.innerHTML = '<p style="font-size:0.8rem;color:#aaa;">なし</p>'; return; }
+  el.innerHTML = '';
+  tmpls.forEach((t, i) => {
+    const div = document.createElement('div'); div.className = 'tmpl-item';
+    const name = document.createElement('span'); name.className = 'tmpl-item-name'; name.textContent = t.name;
+    const meta = document.createElement('span'); meta.className = 'tmpl-item-meta';
+    meta.innerHTML = `<span>${t.date}</span>`;
+    const del = document.createElement('span'); del.className = 'tmpl-del'; del.textContent = '削除';
+    del.onclick = e => { e.stopPropagation(); const ts=loadTemplates(); ts.splice(i,1); saveTemplates(ts); renderTmplLoadList(); };
+    meta.appendChild(del);
+    div.append(name, meta);
+    div.onclick = () => { activeTemplate = t; showToast(`「${t.name}」を読み込みました`); };
+    el.appendChild(div);
+  });
+}
+renderTmplLoadList();
+
+window.openTmplModal = () => {
+  document.getElementById('tmpl-modal').classList.add('open');
+  setTimeout(() => document.getElementById('tmpl-name-input').focus(), 50);
+};
+window.closeTmplModal = () => document.getElementById('tmpl-modal').classList.remove('open');
+window.saveTmpl = () => {
+  const name = document.getElementById('tmpl-name-input').value.trim();
+  if (!name) { showToast('名前を入力してください'); return; }
+  const colSettings = blocks.filter(b=>b.type==='table').map(b=>({ colTypes:[...b.colTypes], headerRowIdx:b.headerRowIdx??-1 }));
+  const tmpls = loadTemplates().filter(t=>t.name!==name);
+  tmpls.push({ name, date: new Date().toLocaleDateString('ja-JP'), colSettings });
+  saveTemplates(tmpls);
+  renderTmplLoadList();
+  showToast(`「${name}」を保存しました`);
+  closeTmplModal();
+  document.getElementById('tmpl-name-input').value = '';
+};
+
+/* ── Languages ── */
+function getSelectedLangs() {
+  const map = {'lang-jpn':'jpn','lang-eng':'eng','lang-chi':'chi_sim','lang-tha':'tha','lang-ind':'ind','lang-kor':'kor'};
+  return Object.entries(map).filter(([id])=>document.getElementById(id)?.checked).map(([,v])=>v);
+}
+
+/* ── Tesseract ── */
+async function initTesseract(langs) {
+  if (tesseractWorker) await tesseractWorker.terminate();
+  showOCRProgress('OCRエンジンを初期化中…', 0);
+  tesseractWorker = await Tesseract.createWorker(langs, 1, {
+    logger: m => {
+      if (m.status==='loading tesseract core') showOCRProgress('Tesseractを読み込み中…', 10);
+      if (m.status==='loading language traineddata') showOCRProgress('言語モデルをDL中… (初回のみ)', 30+(m.progress||0)*40);
+      if (m.status==='initializing api') showOCRProgress('準備完了…', 80);
+    }
+  });
+  hideOCRProgress();
+}
+
+async function runOCR(imageSource) {
+  if (!tesseractWorker) await initTesseract(selectedLangs);
+  showOCRProgress('OCR処理中…', 10);
+  const result = await tesseractWorker.recognize(imageSource);
+  hideOCRProgress();
+  return result.data.words || [];
+}
+
+function wordsToItems(words, scaleDown=1) {
+  return words.filter(w=>w.text.trim()&&w.confidence>30).map(w=>({
+    text: w.text.trim(),
+    x: w.bbox.x0*scaleDown, y: w.bbox.y0*scaleDown,
+    w: (w.bbox.x1-w.bbox.x0)*scaleDown, h: (w.bbox.y1-w.bbox.y0)*scaleDown,
+    isOCR: true
+  }));
+}
+
+/* ── Load PDF ── */
+async function loadPDF(file) {
+  fileType = 'pdf';
+  selectedLangs = getSelectedLangs();
+  if (!selectedLangs.length) selectedLangs = ['jpn','eng'];
+
+  const ab = await file.arrayBuffer();
+  pdfDoc = await pdfjsLib.getDocument({ data: ab }).promise;
+  document.getElementById('file-info').textContent = `${pdfDoc.numPages}ページ · PDF`;
+
+  // Show page controls
+  ['prev-btn','next-btn','page-info','page-sep'].forEach(id => document.getElementById(id).style.display='');
+
+  for (let p = 1; p <= pdfDoc.numPages; p++) {
+    const page = await pdfDoc.getPage(p);
+    const content = await page.getTextContent();
+    const vp = page.getViewport({ scale: 1 });
+    const textItems = content.items.filter(it=>it.str.trim());
+    if (textItems.length > 5) {
+      pageMode[p] = 'text';
+      pageItems[p] = textItems.map(it => {
+        const tx = pdfjsLib.Util.transform(vp.transform, it.transform);
+        const h=Math.abs(it.height);
+        return { text:it.str.trim(), x:tx[4], y:tx[5]-h, w:it.width, h };
+      });
+    } else {
+      pageMode[p] = 'ocr';
+      pageItems[p] = null;
+    }
+  }
+  await renderPage(1);
+}
+
+/* ── Load Image ── */
+async function loadImage(file) {
+  fileType = 'image';
+  selectedLangs = getSelectedLangs();
+  if (!selectedLangs.length) selectedLangs = ['jpn','eng'];
+
+  document.getElementById('file-info').textContent = `画像 · ${file.type}`;
+  ['prev-btn','next-btn','page-info','page-sep'].forEach(id => document.getElementById(id).style.display='none');
+
+  const url = URL.createObjectURL(file);
+  await new Promise(resolve => {
+    const img = new Image();
+    img.onload = async () => {
+      const MAX = 1200;
+      const s = Math.min(1, MAX/Math.max(img.width, img.height));
+      canvas.width = Math.round(img.width*s);
+      canvas.height = Math.round(img.height*s);
+      ctx.drawImage(img, 0, 0, canvas.width, canvas.height);
+      URL.revokeObjectURL(url);
+
+      // Auto OCR full image
+      showOCRProgress('画像をOCR中…', 10);
+      const words = await runOCR(canvas);
+      pageItems[1] = wordsToItems(words);
+      pageMode[1] = 'ocr';
+
+      document.getElementById('scale-info').textContent = Math.round(s*100)+'%';
+      const badge = document.getElementById('mode-badge');
+      badge.textContent = '画像（OCR）'; badge.className = 'img';
+      resolve();
+    };
+    img.src = url;
+  });
+  hideOCRProgress();
+}
+
+/* ── Render PDF page ── */
+async function renderPage(p) {
+  curPage = p;
+  const page = await pdfDoc.getPage(p);
+  viewport = page.getViewport({ scale });
+  canvas.width = viewport.width; canvas.height = viewport.height;
+  await page.render({ canvasContext: ctx, viewport }).promise;
+  document.getElementById('page-info').textContent = `${p} / ${pdfDoc.numPages}`;
+  document.getElementById('prev-btn').disabled = p<=1;
+  document.getElementById('next-btn').disabled = p>=pdfDoc.numPages;
+  document.getElementById('scale-info').textContent = Math.round(scale*100)+'%';
+  const badge = document.getElementById('mode-badge');
+  badge.textContent = pageMode[p]==='ocr' ? 'スキャンPDF（OCR）' : 'テキストレイヤー';
+  badge.className = pageMode[p]==='ocr' ? 'ocr' : '';
+}
+
+window.changePage = async d => { const np=curPage+d; if(np>=1&&np<=pdfDoc.numPages) await renderPage(np); };
+window.changeScale = async d => {
+  scale = Math.max(0.5, Math.min(3, scale+d));
+  if (fileType==='pdf') await renderPage(curPage);
+  else document.getElementById('scale-info').textContent = Math.round(scale*100)+'%';
+};
+
+/* ── Ensure page items ── */
+async function ensurePageItems(p) {
+  if (pageItems[p]) return pageItems[p];
+  const page = await pdfDoc.getPage(p);
+  const ocrVp = page.getViewport({ scale: 2.0 });
+  const oc = Object.assign(document.createElement('canvas'), { width:ocrVp.width, height:ocrVp.height });
+  await page.render({ canvasContext:oc.getContext('2d'), viewport:ocrVp }).promise;
+  const words = await runOCR(oc);
+  pageItems[p] = wordsToItems(words, 1/2.0);
+  return pageItems[p];
+}
+
+/* ── Drag selection ── */
+let dragging=false, sx=0, sy=0, ex=0, ey=0;
+container.addEventListener('mousedown', e => {
+  const r=canvas.getBoundingClientRect(); sx=e.clientX-r.left; sy=e.clientY-r.top;
+  dragging=true; updateSelRect(sx,sy,sx,sy); selRect.style.display='block';
+});
+window.addEventListener('mousemove', e => {
+  if(!dragging) return;
+  const r=canvas.getBoundingClientRect();
+  ex=Math.max(0,Math.min(canvas.width,e.clientX-r.left));
+  ey=Math.max(0,Math.min(canvas.height,e.clientY-r.top));
+  updateSelRect(sx,sy,ex,ey);
+});
+window.addEventListener('mouseup', async e => {
+  if(!dragging) return; dragging=false;
+  const r=canvas.getBoundingClientRect();
+  ex=Math.max(0,Math.min(canvas.width,e.clientX-r.left));
+  ey=Math.max(0,Math.min(canvas.height,e.clientY-r.top));
+  if(Math.abs(ex-sx)<10||Math.abs(ey-sy)<10){selRect.style.display='none';return;}
+  await extractSelection();
+});
+function updateSelRect(x1,y1,x2,y2) {
+  const l=Math.min(x1,x2),t=Math.min(y1,y2),w=Math.abs(x2-x1),h=Math.abs(y2-y1);
+  Object.assign(selRect.style,{left:l+'px',top:t+'px',width:w+'px',height:h+'px',display:'block'});
+}
+
+/* ── Extract ── */
+async function extractSelection() {
+  const p = fileType==='image' ? 1 : curPage;
+  const items = await ensurePageItems(p);
+  if(!items?.length){showToast('テキストが取得できませんでした');selRect.style.display='none';return;}
+
+  const isOCR = pageMode[p]==='ocr' || fileType==='image';
+  const sr = fileType==='image' ? 1 : 1/scale;
+  const x1=Math.min(sx,ex)*sr, x2=Math.max(sx,ex)*sr;
+  const y1=Math.min(sy,ey)*sr, y2=Math.max(sy,ey)*sr;
+
+  const selected = isOCR
+    ? items.filter(it=>it.x>=x1-2&&it.x+it.w<=x2+20&&it.y>=y1-2&&it.y+it.h<=y2+2)
+    : items.filter(it=>it.x>=x1-2&&it.x<=x2+20&&it.y>=y1-2&&it.y<=y2+2);
+
+  if(!selected.length){showToast('選択範囲にテキストが見つかりませんでした');selRect.style.display='none';return;}
+
+  const mode = document.getElementById('extract-mode').value;
+  const block = mode==='table' ? buildTableBlock(selected,isOCR,p) : buildTextBlock(selected,isOCR,p);
+
+  // Apply template
+  const tableIdx = blocks.filter(b=>b.type==='table').length;
+  if(activeTemplate?.colSettings?.[tableIdx] && block.type==='table') {
+    const ts = activeTemplate.colSettings[tableIdx];
+    block.colTypes = ts.colTypes || block.colTypes;
+    block.headerRowIdx = ts.headerRowIdx ?? -1;
+  }
+
+  blocks.push(block);
+  commit();
+  renderResults();
+  document.getElementById('export-btn').style.display='inline-block';
+}
+
+/* ── Build blocks ── */
+function buildTableBlock(items, isOCR, page) {
+  const tol = isOCR ? 10 : 6;
+  const sorted=[...items].sort((a,b)=>Math.abs(a.y-b.y)<tol?a.x-b.x:a.y-b.y);
+  const lines=[]; let cur=[sorted[0]];
+  for(let i=1;i<sorted.length;i++){
+    if(Math.abs(sorted[i].y-cur[0].y)<tol) cur.push(sorted[i]);
+    else{lines.push(cur);cur=[sorted[i]];}
+  }
+  lines.push(cur);
+  const allX=items.map(it=>it.x);
+  const uniqX=[...new Set(allX.map(x=>Math.round(x)))].sort((a,b)=>a-b);
+  const gaps=[];
+  for(let i=1;i<uniqX.length;i++) gaps.push({mid:(uniqX[i-1]+uniqX[i])/2,size:uniqX[i]-uniqX[i-1]});
+  const dividers=gaps.filter(g=>g.size>=15).map(g=>g.mid).sort((a,b)=>a-b);
+  const bounds=[uniqX[0]-1,...dividers];
+  const rows=lines.map(line=>{
+    const row=new Array(bounds.length).fill('');
+    for(const it of line){
+      let ci=0; for(let b=bounds.length-1;b>=0;b--){if(it.x>=bounds[b]){ci=b;break;}}
+      row[ci]=row[ci]?row[ci]+' '+it.text:it.text;
+    }
+    return row;
+  });
+  const numCols=Math.max(...rows.map(r=>r.length));
+  const src = fileType==='image'?'画像':isOCR?'OCR':`p.${page}`;
+  return { type:'table', rows:rows.map(r=>[...r]), page, isOCR, label:`${src} テーブル`,
+    colTypes:new Array(numCols).fill('text'), headerRowIdx:-1, excluded:new Set() };
+}
+
+function buildTextBlock(items, isOCR, page) {
+  const tol=isOCR?10:6;
+  const sorted=[...items].sort((a,b)=>Math.abs(a.y-b.y)<tol?a.x-b.x:a.y-b.y);
+  const lines=[]; let cur=[sorted[0]];
+  for(let i=1;i<sorted.length;i++){
+    if(Math.abs(sorted[i].y-cur[0].y)<tol)cur.push(sorted[i]);
+    else{lines.push(cur);cur=[sorted[i]];}
+  }
+  lines.push(cur);
+  const src=fileType==='image'?'画像':isOCR?'OCR':`p.${page}`;
+  return {type:'text',text:lines.map(l=>l.map(it=>it.text).join(' ')).join('\n'),page,isOCR,label:`${src} テキスト`};
+}
+
+/* ── Table structure editing ── */
+function syncColTypes(block) {
+  const n = Math.max(1, ...block.rows.map(r=>r.length));
+  while (block.colTypes.length < n) block.colTypes.push('text');
+  block.colTypes.length = n;
+}
+function shiftRow(block, ri, dir) {
+  const row = block.rows[ri];
+  if (dir > 0) row.unshift('');          // 右へ：先頭に空セルを挿入
+  else if (row.length) row.shift();      // 左へ：先頭セルを取り除く
+  syncColTypes(block); commit(); renderResults();
+}
+function insertCol(block, at) {
+  block.rows.forEach(r => { while (r.length < at) r.push(''); r.splice(at, 0, ''); });
+  block.colTypes.splice(at, 0, 'text');
+  syncColTypes(block); commit(); renderResults();
+}
+function deleteCol(block, at) {
+  block.rows.forEach(r => { if (at < r.length) r.splice(at, 1); });
+  block.colTypes.splice(at, 1);
+  syncColTypes(block); commit(); renderResults();
+}
+// この列の中身を左隣の列に結合（区切られてしまった文字を1セルに戻す）
+function mergeColLeft(block, c) {
+  if (c < 1) return;
+  block.rows.forEach(r => {
+    const cur = (r[c] || '').trim();
+    if (cur) r[c-1] = r[c-1] ? r[c-1] + ' ' + cur : cur;
+    if (c < r.length) r.splice(c, 1);
+  });
+  block.colTypes.splice(c, 1);
+  syncColTypes(block); commit(); renderResults();
+}
+
+/* ── Undo / Redo ── */
+let history = [], hpos = -1;
+function cloneBlocks(bs) {
+  return bs.map(b => {
+    const c = Object.assign({}, b);
+    if (b.rows) c.rows = b.rows.map(r => [...r]);
+    if (b.colTypes) c.colTypes = [...b.colTypes];
+    if (b.excluded) c.excluded = new Set(b.excluded);
+    return c;
+  });
+}
+function commit() {
+  history = history.slice(0, hpos + 1);
+  history.push(cloneBlocks(blocks));
+  hpos = history.length - 1;
+  if (history.length > 100) { history.shift(); hpos--; }
+  updateHistButtons();
+}
+function applyHistory() {
+  blocks = cloneBlocks(history[hpos]);
+  renderResults();
+  document.getElementById('export-btn').style.display =
+    blocks.some(b => b.type === 'table') ? 'inline-block' : 'none';
+  updateHistButtons();
+}
+window.undo = () => { if (hpos > 0) { hpos--; applyHistory(); } };
+window.redo = () => { if (hpos < history.length - 1) { hpos++; applyHistory(); } };
+function updateHistButtons() {
+  const u = document.getElementById('undo-btn'), r = document.getElementById('redo-btn');
+  if (u) u.disabled = hpos <= 0;
+  if (r) r.disabled = hpos >= history.length - 1;
+}
+window.addEventListener('keydown', e => {
+  const meta = e.metaKey || e.ctrlKey;
+  if (meta && e.key.toLowerCase() === 'z') {
+    e.preventDefault();
+    if (e.shiftKey) window.redo(); else window.undo();
+  } else if (meta && e.key.toLowerCase() === 'y') {
+    e.preventDefault(); window.redo();
+  }
+});
+function makeRowShift(block, ri) {
+  const wrap = document.createElement('div'); wrap.className = 'row-ctrl';
+  const l = document.createElement('button'); l.className='mini-btn'; l.textContent='◀'; l.title='この行を左へずらす';
+  l.onclick = e => { e.stopPropagation(); shiftRow(block, ri, -1); };
+  const r = document.createElement('button'); r.className='mini-btn'; r.textContent='▶'; r.title='この行を右へずらす';
+  r.onclick = e => { e.stopPropagation(); shiftRow(block, ri, 1); };
+  wrap.append(l, r); return wrap;
+}
+
+/* ── Render results ── */
+function renderResults() {
+  const area=document.getElementById('result-area');
+  area.innerHTML='';
+  blocks.forEach((block,bi)=>{
+    const div=document.createElement('div'); div.className='block';
+
+    // Header
+    const hdr=document.createElement('div'); hdr.className='block-header';
+    const lbl=document.createElement('span');
+    lbl.textContent=block.label+(block.type==='table'?` (${block.rows.length}行)`:'');
+    const badge=document.createElement('span');
+    badge.className='badge'+(fileType==='image'?' img':block.isOCR?' ocr':'');
+    badge.textContent=fileType==='image'?'画像OCR':block.isOCR?'OCR':'テキスト層';
+    const actions=document.createElement('div'); actions.className='block-actions';
+
+    // Copy button
+    const copyBtn=document.createElement('button'); copyBtn.className='btn btn-sm'; copyBtn.textContent='コピー';
+    copyBtn.onclick=()=>copyBlock(block);
+    actions.appendChild(copyBtn);
+
+    // Delete button
+    const delBtn=document.createElement('button'); delBtn.className='btn btn-sm'; delBtn.textContent='削除';
+    delBtn.onclick=()=>{blocks.splice(bi,1);commit();renderResults();if(!blocks.length)document.getElementById('export-btn').style.display='none';};
+    actions.appendChild(delBtn);
+
+    hdr.append(lbl,badge,actions); div.appendChild(hdr);
+
+    if(block.type==='table'){
+      const numCols=Math.max(1,...block.rows.map(r=>r.length));
+
+      // Pre-process panel
+      const pp=document.createElement('div'); pp.className='preprocess-panel';
+      const ppTitle=document.createElement('div'); ppTitle.className='pp-title'; ppTitle.textContent='前処理';
+      pp.appendChild(ppTitle);
+
+      const ctDiv=document.createElement('div'); ctDiv.className='col-types';
+      for(let c=0;c<numCols;c++){
+        const item=document.createElement('div'); item.className='col-type-item';
+        const sel=document.createElement('select');
+        [['text',`列${c+1}: テキスト`],['number',`列${c+1}: 数値($,除去)`],['date',`列${c+1}: 日付`]].forEach(([v,l])=>{
+          const opt=document.createElement('option'); opt.value=v; opt.textContent=l;
+          if(block.colTypes[c]===v) opt.selected=true;
+          sel.appendChild(opt);
+        });
+        sel.onchange=e=>{ block.colTypes[c]=e.target.value; commit(); };
+        item.appendChild(sel); ctDiv.appendChild(item);
+      }
+      pp.appendChild(ctDiv);
+
+      const ppAct=document.createElement('div'); ppAct.className='pp-actions';
+      const hdrBtn=document.createElement('button'); hdrBtn.className='btn btn-sm';
+      hdrBtn.textContent=block.headerRowIdx===0?'ヘッダー解除':'1行目をヘッダーに';
+      hdrBtn.onclick=()=>{ block.headerRowIdx=block.headerRowIdx===0?-1:0; commit(); renderResults(); };
+      const hint=document.createElement('span'); hint.className='pp-hint'; hint.textContent='行クリックで除外/復元 · 行頭◀▶でズレ補正 · 列見出しの⇇結合/＋追加/✕削除';
+      ppAct.append(hdrBtn,hint); pp.appendChild(ppAct);
+      div.appendChild(pp);
+
+      // Table
+      const tbl=document.createElement('table');
+      const thead=document.createElement('thead'); const htr=document.createElement('tr');
+      const headerRow=block.headerRowIdx>=0?block.rows[block.headerRowIdx]:null;
+
+      // 角セル：ヘッダー行が設定されていればその行のずらしボタンを置く
+      const corner=document.createElement('th'); corner.className='corner';
+      if(block.headerRowIdx>=0) corner.appendChild(makeRowShift(block,block.headerRowIdx));
+      htr.appendChild(corner);
+
+      for(let c=0;c<numCols;c++){
+        const th=document.createElement('th');
+        const wrap=document.createElement('div'); wrap.className='th-wrap';
+        const label=document.createElement('span'); label.className='th-label';
+        label.textContent=headerRow?(headerRow[c]||`列${c+1}`):`列${c+1}`;
+        const tools=document.createElement('span'); tools.className='col-tools';
+        if(c>=1){
+          const mg=document.createElement('button'); mg.className='col-tool'; mg.textContent='⇇'; mg.title='左の列に結合';
+          mg.onclick=()=>mergeColLeft(block,c);
+          tools.appendChild(mg);
+        }
+        const ins=document.createElement('button'); ins.className='col-tool'; ins.textContent='＋'; ins.title='右に列を挿入';
+        ins.onclick=()=>insertCol(block,c+1);
+        const del=document.createElement('button'); del.className='col-tool del'; del.textContent='✕'; del.title='この列を削除';
+        del.onclick=()=>deleteCol(block,c);
+        tools.append(ins,del);
+        wrap.append(label,tools); th.appendChild(wrap);
+        htr.appendChild(th);
+      }
+      thead.appendChild(htr); tbl.appendChild(thead);
+
+      const tbody=document.createElement('tbody');
+      block.rows.forEach((row,ri)=>{
+        if(ri===block.headerRowIdx) return;
+        const tr=document.createElement('tr');
+        if(block.excluded?.has(ri)) tr.classList.add('excluded');
+        tr.onclick=e=>{ if(e.target.tagName==='INPUT'||e.target.tagName==='BUTTON') return; if(block.excluded.has(ri))block.excluded.delete(ri);else block.excluded.add(ri); commit(); renderResults(); };
+
+        // 行頭のずらしボタン
+        const ctd=document.createElement('td'); ctd.className='ctrl-cell';
+        ctd.appendChild(makeRowShift(block,ri)); tr.appendChild(ctd);
+
+        for(let c=0;c<numCols;c++){
+          const td=document.createElement('td');
+          const input=document.createElement('input'); input.className='cell-input';
+          input.type='text'; input.value=row[c]||''; input.placeholder='—';
+          input.oninput=e=>{ while(block.rows[ri].length<=c)block.rows[ri].push(''); block.rows[ri][c]=e.target.value; };
+          input.onchange=()=>commit();
+          td.appendChild(input); tr.appendChild(td);
+        }
+        tbody.appendChild(tr);
+      });
+      tbl.appendChild(tbody); div.appendChild(tbl);
+    } else {
+      const pre=document.createElement('div'); pre.className='raw-text'; pre.textContent=block.text; div.appendChild(pre);
+    }
+    area.appendChild(div);
+  });
+}
+
+/* ── Copy to clipboard (TSV) ── */
+function copyBlock(block) {
+  let text='';
+  if(block.type==='table'){
+    const numCols=Math.max(...block.rows.map(r=>r.length));
+    const headerRow=block.headerRowIdx>=0?block.rows[block.headerRowIdx]:null;
+    if(headerRow) text+=headerRow.map((c,i)=>c||`列${i+1}`).join('\t')+'\n';
+    block.rows.forEach((row,ri)=>{
+      if(ri===block.headerRowIdx||block.excluded?.has(ri)) return;
+      text+=Array.from({length:numCols},(_,ci)=>row[ci]||'').join('\t')+'\n';
+    });
+  } else {
+    text=block.text;
+  }
+  navigator.clipboard.writeText(text).then(()=>showToast('クリップボードにコピーしました（Excelに貼り付け可）')).catch(()=>showToast('コピーに失敗しました'));
+}
+
+/* ── Export Excel ── */
+window.exportAllExcel=function(){
+  const wb=XLSX.utils.book_new(); let idx=1;
+  blocks.forEach(block=>{
+    if(block.type!=='table') return;
+    const numCols=Math.max(...block.rows.map(r=>r.length));
+    const headerRow=block.headerRowIdx>=0?block.rows[block.headerRowIdx]:null;
+    const header=headerRow?headerRow.map((c,i)=>c||`列${i+1}`):Array.from({length:numCols},(_,i)=>`列${i+1}`);
+    const dataRows=block.rows.filter((_,ri)=>ri!==block.headerRowIdx&&!block.excluded?.has(ri));
+    const wsData=[header,...dataRows.map(row=>
+      Array.from({length:numCols},(_,ci)=>{
+        const val=row[ci]||'';
+        const type=block.colTypes?.[ci]||'text';
+        if(type==='number'){const n=parseFloat(val.replace(/[$,\s%]/g,'').replace(/[^\d.-]/g,''));return isNaN(n)?val:n;}
+        if(type==='date'){const d=new Date(val);return isNaN(d.getTime())?val:d;}
+        return val;
+      })
+    )];
+    const ws=XLSX.utils.aoa_to_sheet(wsData);
+    ws['!cols']=header.map(()=>({wch:18}));
+    XLSX.utils.book_append_sheet(wb,ws,`抽出${idx++}`.substring(0,31));
+  });
+  if(!wb.SheetNames.length){showToast('テーブルブロックがありません');return;}
+  XLSX.writeFile(wb,'pdf_ocr_final.xlsx');
+};
+
+window.clearAll=function(){
+  blocks=[];
+  document.getElementById('result-area').innerHTML='<div id="hint">左のファイルをドラッグして範囲を選択してください<br><span style="font-size:0.72rem;">画像ファイルは全体が自動でOCR対象になります</span></div>';
+  document.getElementById('export-btn').style.display='none';
+  selRect.style.display='none';
+  commit();
+};
+
+/* ── Progress / Toast ── */
+function showOCRProgress(msg,pct){
+  document.getElementById('ocr-progress').style.display='block';
+  document.getElementById('ocr-status').textContent=msg;
+  document.getElementById('ocr-bar').style.width=pct+'%';
+}
+function hideOCRProgress(){setTimeout(()=>{document.getElementById('ocr-progress').style.display='none';},600);}
+window.showToast=function(msg){
+  const t=document.createElement('div'); t.textContent=msg;
+  t.style.cssText='position:fixed;bottom:1.5rem;left:50%;transform:translateX(-50%);background:#333;color:#fff;padding:8px 16px;border-radius:8px;font-size:0.82rem;z-index:9999;';
+  document.body.appendChild(t); setTimeout(()=>t.remove(),2500);
+};
+
+/* ── File handling ── */
+async function handleFile(file){
+  if(!file){return;}
+  const isPDF=file.name.toLowerCase().endsWith('.pdf');
+  const isImage=file.type.startsWith('image/');
+  if(!isPDF&&!isImage){showToast('PDF・画像ファイルを選択してください');return;}
+  document.getElementById('file-name').textContent=file.name;
+  document.getElementById('drop-screen').style.display='none';
+  document.getElementById('app').style.display='flex';
+  try{
+    if(isPDF) await loadPDF(file);
+    else await loadImage(file);
+  }catch(e){alert('エラー: '+e.message);console.error(e);}
+}
+document.getElementById('file-input').addEventListener('change',e=>{if(e.target.files[0])handleFile(e.target.files[0]);});
+const dz=document.getElementById('drop-zone');
+dz.addEventListener('dragover',e=>{e.preventDefault();dz.classList.add('drag-over');});
+dz.addEventListener('dragleave',()=>dz.classList.remove('drag-over'));
+dz.addEventListener('drop',e=>{e.preventDefault();dz.classList.remove('drag-over');if(e.dataTransfer.files[0])handleFile(e.dataTransfer.files[0]);});
+
+commit(); // 初期（空）状態を履歴に記録
+</script>
+</body>
+</html>
