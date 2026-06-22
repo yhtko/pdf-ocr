@@ -195,6 +195,8 @@ h1 { font-size: 1rem; font-weight: 500; }
         <span id="scale-info" style="font-size:0.78rem;color:#555;min-width:34px;text-align:center;">150%</span>
         <button class="btn" onclick="changeScale(0.25)">拡大</button>
         <button class="btn" onclick="fitWidth()" id="fit-btn">幅に合わせる</button>
+        <button class="btn" onclick="rotateImage(-90)" id="rotate-l" title="左に90°回転して再OCR" style="display:none;">↺</button>
+        <button class="btn" onclick="rotateImage(90)" id="rotate-r" title="右に90°回転して再OCR" style="display:none;">↻</button>
         <div class="sep"></div>
         <span style="font-size:0.73rem;color:#aaa;">左ドラッグ=範囲選択 / 右ドラッグ・Space+ドラッグ=移動</span>
       </div>
@@ -255,6 +257,7 @@ pdfjsLib.GlobalWorkerOptions.workerSrc = 'https://cdn.jsdelivr.net/npm/pdfjs-dis
 let pdfDoc = null, pageItems = {}, pageMode = {};
 let curPage = 1, scale = 1.5, viewport = null;
 let fileType = 'pdf'; // 'pdf' | 'image'
+let imageEl = null, imgRotation = 0; // 画像の回転状態（0/90/180/270）
 let blocks = [];
 let tesseractWorker = null, selectedLangs = [];
 let activeTemplate = null;
@@ -396,46 +399,74 @@ window.fitWidth = async function() {
 /* ── Load Image ── */
 async function loadImage(file) {
   fileType = 'image';
+  imgRotation = 0;
   selectedLangs = getSelectedLangs();
   if (!selectedLangs.length) selectedLangs = ['jpn','eng'];
 
   document.getElementById('file-info').textContent = `画像 · ${file.type}`;
   ['prev-btn','next-btn','page-info','page-sep'].forEach(id => document.getElementById(id).style.display='none');
+  ['rotate-l','rotate-r'].forEach(id => document.getElementById(id).style.display='');
 
   const url = URL.createObjectURL(file);
-  await new Promise(resolve => {
+  await new Promise((resolve, reject) => {
     const img = new Image();
-    img.onload = async () => {
-      // 表示用キャンバス（最大1200pxに縮小）
-      const MAX = 1200;
-      const s = Math.min(1, MAX/Math.max(img.width, img.height));
-      canvas.width = Math.round(img.width*s);
-      canvas.height = Math.round(img.height*s);
-      ctx.drawImage(img, 0, 0, canvas.width, canvas.height);
-      URL.revokeObjectURL(url);
-
-      // OCR用は高解像度の別キャンバスで（小さい画像は2倍まで拡大／大きい画像は2400pxに抑制）
-      const OCR_MAX = 2400;
-      const os = Math.min(2, OCR_MAX/Math.max(img.width, img.height));
-      const oc = document.createElement('canvas');
-      oc.width = Math.round(img.width*os); oc.height = Math.round(img.height*os);
-      oc.getContext('2d').drawImage(img, 0, 0, oc.width, oc.height);
-
-      // Auto OCR full image
-      showOCRProgress('画像をOCR中…', 10);
-      const words = await runOCR(oc);
-      pageItems[1] = wordsToItems(words, s/os); // OCR座標→表示キャンバス座標へ換算
-      pageMode[1] = 'ocr';
-
-      document.getElementById('scale-info').textContent = Math.round(s*100)+'%';
-      const badge = document.getElementById('mode-badge');
-      badge.textContent = '画像（OCR）'; badge.className = 'img';
-      resolve();
-    };
+    img.onload = () => { imageEl = img; resolve(); };
+    img.onerror = reject;
     img.src = url;
   });
-  hideOCRProgress();
+  URL.revokeObjectURL(url);
+
+  const badge = document.getElementById('mode-badge');
+  badge.textContent = '画像（OCR）'; badge.className = 'img';
+  await renderImageOCR();
 }
+
+// 回転を考慮して img をキャンバスへ描画
+function drawRotated(c, img, rot, scale) {
+  const w = Math.round(img.width*scale), h = Math.round(img.height*scale);
+  c.save();
+  if (rot===90)      { c.translate(h, 0); c.rotate(Math.PI/2); }
+  else if (rot===180){ c.translate(w, h); c.rotate(Math.PI); }
+  else if (rot===270){ c.translate(0, w); c.rotate(3*Math.PI/2); }
+  c.drawImage(img, 0, 0, w, h);
+  c.restore();
+}
+
+// 現在の回転で表示用キャンバス描画＋高解像度OCR
+async function renderImageOCR() {
+  if (!imageEl) return;
+  const img = imageEl, rot = imgRotation, swap = (rot===90||rot===270);
+  const longSide = Math.max(img.width, img.height);
+
+  // 表示用（最大1200px）
+  const MAX = 1200;
+  const s = Math.min(1, MAX/longSide);
+  const dw = Math.round(img.width*s), dh = Math.round(img.height*s);
+  canvas.width = swap ? dh : dw; canvas.height = swap ? dw : dh;
+  drawRotated(ctx, img, rot, s);
+
+  // OCR用（最大2400px／小さい画像は2倍まで拡大）
+  const OCR_MAX = 2400;
+  const os = Math.min(2, OCR_MAX/longSide);
+  const ow = Math.round(img.width*os), oh = Math.round(img.height*os);
+  const oc = document.createElement('canvas');
+  oc.width = swap ? oh : ow; oc.height = swap ? ow : oh;
+  drawRotated(oc.getContext('2d'), img, rot, os);
+
+  showOCRProgress('画像をOCR中…', 10);
+  const words = await runOCR(oc);
+  pageItems[1] = wordsToItems(words, s/os);
+  pageMode[1] = 'ocr';
+  hideOCRProgress();
+  document.getElementById('scale-info').textContent = Math.round(s*100)+'%';
+  scrollTopLeft();
+}
+
+window.rotateImage = async function(deg) {
+  if (fileType!=='image' || !imageEl) return;
+  imgRotation = (imgRotation + deg + 360) % 360;
+  await renderImageOCR();
+};
 
 /* ── Render PDF page ── */
 async function renderPage(p) {
