@@ -40,9 +40,11 @@ h1 { font-size: 1rem; font-weight: 500; }
 #body { display: flex; flex: 1; overflow: hidden; }
 
 /* Viewer */
-#viewer-pane { width: 52%; border-right: 0.5px solid #e0e0e0; display: flex; flex-direction: column; background: #555; overflow: hidden; }
+#viewer-pane { width: 52%; display: flex; flex-direction: column; background: #555; overflow: hidden; }
+#divider { width: 6px; flex-shrink: 0; cursor: col-resize; background: #e0e0e0; }
+#divider:hover, #divider.dragging { background: #4a90d9; }
 #viewer-toolbar { background: #fff; border-bottom: 0.5px solid #e0e0e0; padding: 6px 10px; display: flex; align-items: center; gap: 6px; flex-shrink: 0; flex-wrap: wrap; }
-#canvas-wrap { flex: 1; overflow: auto; display: flex; justify-content: center; padding: 16px; }
+#canvas-wrap { flex: 1; overflow: auto; display: flex; justify-content: flex-start; align-items: flex-start; padding: 16px; }
 #canvas-container { position: relative; display: inline-block; user-select: none; }
 #pdf-canvas { display: block; }
 #sel-rect { position: absolute; display: none; pointer-events: none; border: 2px solid #4a90d9; background: rgba(74,144,217,0.1); }
@@ -192,8 +194,9 @@ h1 { font-size: 1rem; font-weight: 500; }
         <button class="btn" onclick="changeScale(-0.25)">縮小</button>
         <span id="scale-info" style="font-size:0.78rem;color:#555;min-width:34px;text-align:center;">150%</span>
         <button class="btn" onclick="changeScale(0.25)">拡大</button>
+        <button class="btn" onclick="fitWidth()" id="fit-btn">幅に合わせる</button>
         <div class="sep"></div>
-        <span style="font-size:0.73rem;color:#aaa;">ドラッグで範囲選択</span>
+        <span style="font-size:0.73rem;color:#aaa;">左ドラッグ=範囲選択 / 右ドラッグ・Space+ドラッグ=移動</span>
       </div>
       <div id="canvas-wrap">
         <div id="canvas-container">
@@ -202,6 +205,8 @@ h1 { font-size: 1rem; font-weight: 500; }
         </div>
       </div>
     </div>
+
+    <div id="divider"></div>
 
     <!-- Results -->
     <div id="result-pane">
@@ -369,8 +374,24 @@ async function loadPDF(file) {
       pageItems[p] = null;
     }
   }
-  await renderPage(1);
+  curPage = 1;
+  await fitWidth();
 }
+
+/* ── Fit page width to viewer ── */
+function scrollTopLeft() {
+  const w = document.getElementById('canvas-wrap');
+  w.scrollTop = 0; w.scrollLeft = 0;
+}
+window.fitWidth = async function() {
+  if (fileType !== 'pdf' || !pdfDoc) return;
+  const page = await pdfDoc.getPage(curPage);
+  const vp1 = page.getViewport({ scale: 1 });
+  const avail = document.getElementById('canvas-wrap').clientWidth - 32; // padding分
+  scale = Math.max(0.3, Math.min(3, avail / vp1.width));
+  await renderPage(curPage);
+  scrollTopLeft();
+};
 
 /* ── Load Image ── */
 async function loadImage(file) {
@@ -424,7 +445,7 @@ async function renderPage(p) {
   badge.className = pageMode[p]==='ocr' ? 'ocr' : '';
 }
 
-window.changePage = async d => { const np=curPage+d; if(np>=1&&np<=pdfDoc.numPages) await renderPage(np); };
+window.changePage = async d => { const np=curPage+d; if(np>=1&&np<=pdfDoc.numPages){ await renderPage(np); scrollTopLeft(); } };
 window.changeScale = async d => {
   scale = Math.max(0.5, Math.min(3, scale+d));
   if (fileType==='pdf') await renderPage(curPage);
@@ -443,13 +464,38 @@ async function ensurePageItems(p) {
   return pageItems[p];
 }
 
-/* ── Drag selection ── */
+/* ── Drag selection / Pan ── */
 let dragging=false, sx=0, sy=0, ex=0, ey=0;
+let panning=false, panSX=0, panSY=0, panL=0, panT=0, spaceDown=false;
+const canvasWrap=document.getElementById('canvas-wrap');
+
+// Space長押しでパンモード（セル編集中は無効）
+window.addEventListener('keydown', e => {
+  if(e.code==='Space' && e.target.tagName!=='INPUT'){ spaceDown=true; canvasWrap.style.cursor='grab'; e.preventDefault(); }
+});
+window.addEventListener('keyup', e => {
+  if(e.code==='Space'){ spaceDown=false; if(!panning) canvasWrap.style.cursor=''; }
+});
+container.addEventListener('contextmenu', e => e.preventDefault());
+
 container.addEventListener('mousedown', e => {
+  // 右ボタン or Space押下中 → パン移動
+  if(e.button===2 || spaceDown){
+    e.preventDefault(); panning=true;
+    panSX=e.clientX; panSY=e.clientY; panL=canvasWrap.scrollLeft; panT=canvasWrap.scrollTop;
+    canvasWrap.style.cursor='grabbing';
+    return;
+  }
+  if(e.button!==0) return; // 左ボタンのみ範囲選択
   const r=canvas.getBoundingClientRect(); sx=e.clientX-r.left; sy=e.clientY-r.top;
   dragging=true; updateSelRect(sx,sy,sx,sy); selRect.style.display='block';
 });
 window.addEventListener('mousemove', e => {
+  if(panning){
+    canvasWrap.scrollLeft = panL - (e.clientX-panSX);
+    canvasWrap.scrollTop  = panT - (e.clientY-panSY);
+    return;
+  }
   if(!dragging) return;
   const r=canvas.getBoundingClientRect();
   ex=Math.max(0,Math.min(canvas.width,e.clientX-r.left));
@@ -457,6 +503,7 @@ window.addEventListener('mousemove', e => {
   updateSelRect(sx,sy,ex,ey);
 });
 window.addEventListener('mouseup', async e => {
+  if(panning){ panning=false; canvasWrap.style.cursor=spaceDown?'grab':''; return; }
   if(!dragging) return; dragging=false;
   const r=canvas.getBoundingClientRect();
   ex=Math.max(0,Math.min(canvas.width,e.clientX-r.left));
@@ -831,6 +878,29 @@ const dz=document.getElementById('drop-zone');
 dz.addEventListener('dragover',e=>{e.preventDefault();dz.classList.add('drag-over');});
 dz.addEventListener('dragleave',()=>dz.classList.remove('drag-over'));
 dz.addEventListener('drop',e=>{e.preventDefault();dz.classList.remove('drag-over');if(e.dataTransfer.files[0])handleFile(e.dataTransfer.files[0]);});
+
+/* ── Resizable divider ── */
+(function(){
+  const divider=document.getElementById('divider');
+  const viewerPane=document.getElementById('viewer-pane');
+  const bodyEl=document.getElementById('body');
+  let resizing=false;
+  divider.addEventListener('mousedown', e => {
+    resizing=true; e.preventDefault();
+    divider.classList.add('dragging'); document.body.style.cursor='col-resize';
+  });
+  window.addEventListener('mousemove', e => {
+    if(!resizing) return;
+    const rect=bodyEl.getBoundingClientRect();
+    let w=e.clientX-rect.left;
+    w=Math.max(240, Math.min(rect.width-240, w));
+    viewerPane.style.width=w+'px';
+  });
+  window.addEventListener('mouseup', () => {
+    if(!resizing) return;
+    resizing=false; divider.classList.remove('dragging'); document.body.style.cursor='';
+  });
+})();
 
 commit(); // 初期（空）状態を履歴に記録
 </script>
