@@ -560,7 +560,30 @@ async function extractSelection() {
 
 /* ── Build blocks ── */
 // セル内で単語を結合（日本語同士は空白なし、英数字が絡む場合のみ空白）
-const CJK=/[　-ヿ㐀-鿿＀-￯⺀-⻿㇀-㇯]/;
+const CJK_CLASS='　-ヿ㐀-鿿＀-￯⺀-⻿㇀-㇯';
+const CJK=new RegExp('['+CJK_CLASS+']');
+const CJK_GAP=new RegExp('(['+CJK_CLASS+'])[ \\u3000]+(?=['+CJK_CLASS+'])','g');
+// テーブル特化のセル整形（ルールベース）
+function cleanCell(s, type) {
+  if(!s) return s;
+  let t=s;
+  // 全角英数字→半角
+  t=t.replace(/[Ａ-Ｚａ-ｚ０-９]/g, ch=>String.fromCharCode(ch.charCodeAt(0)-0xFEE0));
+  // メール/URLでよく使う記号の全角→半角
+  t=t.replace(/＠/g,'@').replace(/．/g,'.').replace(/＿/g,'_').replace(/／/g,'/').replace(/：/g,':').replace(/－/g,'-');
+  // 連続空白を1つに＋前後trim
+  t=t.replace(/[ 　]+/g,' ').trim();
+  // 日本語どうしの間の空白を除去（電話 番号→電話番号、埼玉 県→埼玉県）
+  let prev; do{ prev=t; t=t.replace(CJK_GAP,'$1'); }while(t!==prev);
+  // メール/URLらしいセルは内部空白を全除去
+  const compact=t.replace(/\s/g,'');
+  if(/[\w.+-]+@[\w.-]+/.test(compact) || /^https?:\/\//i.test(compact)) t=compact;
+  // 数値だけのセル（数字・空白・カンマ・ハイフン）の空白除去
+  else if(/^[\d ,\-]+$/.test(t)) t=t.replace(/ /g,'');
+  // 数値型の列は空白除去
+  if(type==='number') t=t.replace(/\s/g,'');
+  return t;
+}
 function joinCell(a, b) {
   if(!a) return b;
   if(!b) return a;
@@ -676,6 +699,12 @@ function addRow(block) {
   const n=Math.max(1, ...block.rows.map(r=>r.length));
   block.rows.push(new Array(n).fill(''));
   commit(); renderResults();
+}
+// 表全体をルールベースで整形
+function cleanupBlock(block) {
+  block.rows=block.rows.map(row=>row.map((cell,ci)=>cleanCell(cell, block.colTypes?.[ci])));
+  commit(); renderResults();
+  showToast('整形しました');
 }
 // この列の中身を左隣の列に結合（区切られてしまった文字を1セルに戻す）
 function mergeColLeft(block, c) {
@@ -795,8 +824,11 @@ function renderResults() {
       hdrBtn.onclick=()=>{ block.headerRowIdx=block.headerRowIdx===0?-1:0; commit(); renderResults(); };
       const addRowBtn=document.createElement('button'); addRowBtn.className='btn btn-sm'; addRowBtn.textContent='＋行を追加';
       addRowBtn.onclick=()=>addRow(block);
+      const cleanBtn=document.createElement('button'); cleanBtn.className='btn btn-sm'; cleanBtn.textContent='✨ 整形';
+      cleanBtn.title='空白・全角/半角・メール/数値の崩れを自動修正';
+      cleanBtn.onclick=()=>cleanupBlock(block);
       const hint=document.createElement('span'); hint.className='pp-hint'; hint.textContent='行クリックで除外/復元 · 行頭◀▶ずらし/✕削除 · 列見出しの⇇結合/＋追加/✕削除';
-      ppAct.append(hdrBtn,addRowBtn,hint); pp.appendChild(ppAct);
+      ppAct.append(cleanBtn,hdrBtn,addRowBtn,hint); pp.appendChild(ppAct);
       div.appendChild(pp);
 
       // Table
