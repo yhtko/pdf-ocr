@@ -559,6 +559,15 @@ async function extractSelection() {
 }
 
 /* ── Build blocks ── */
+// セル内で単語を結合（日本語同士は空白なし、英数字が絡む場合のみ空白）
+const CJK=/[　-ヿ㐀-鿿＀-￯⺀-⻿㇀-㇯]/;
+function joinCell(a, b) {
+  if(!a) return b;
+  if(!b) return a;
+  const lastA=a.slice(-1), firstB=b[0];
+  if(CJK.test(lastA) || CJK.test(firstB)) return a+b; // どちらかが日本語なら詰める
+  return a+' '+b;                                     // 英数字同士は空白
+}
 // 文字高さの中央値（しきい値の基準）
 function medianHeight(items) {
   const hs=items.map(i=>i.h).filter(h=>h>0).sort((a,b)=>a-b);
@@ -608,7 +617,7 @@ function buildTableBlock(items, isOCR, page) {
     const row=new Array(bounds.length).fill('');
     for(const it of [...line].sort((a,b)=>a.x-b.x)){
       let ci=0; for(let b=bounds.length-1;b>=0;b--){if(it.x>=bounds[b]){ci=b;break;}}
-      row[ci]=row[ci]?row[ci]+' '+it.text:it.text;
+      row[ci]=joinCell(row[ci], it.text);
     }
     return row;
   });
@@ -652,6 +661,21 @@ function deleteCol(block, at) {
   block.rows.forEach(r => { if (at < r.length) r.splice(at, 1); });
   block.colTypes.splice(at, 1);
   syncColTypes(block); commit(); renderResults();
+}
+function deleteRow(block, ri) {
+  block.rows.splice(ri, 1);
+  // 除外セット（行番号）を再構築
+  const ne=new Set();
+  block.excluded.forEach(i => { if(i<ri) ne.add(i); else if(i>ri) ne.add(i-1); });
+  block.excluded = ne;
+  if(block.headerRowIdx===ri) block.headerRowIdx=-1;
+  else if(block.headerRowIdx>ri) block.headerRowIdx--;
+  syncColTypes(block); commit(); renderResults();
+}
+function addRow(block) {
+  const n=Math.max(1, ...block.rows.map(r=>r.length));
+  block.rows.push(new Array(n).fill(''));
+  commit(); renderResults();
 }
 // この列の中身を左隣の列に結合（区切られてしまった文字を1セルに戻す）
 function mergeColLeft(block, c) {
@@ -769,8 +793,10 @@ function renderResults() {
       const hdrBtn=document.createElement('button'); hdrBtn.className='btn btn-sm';
       hdrBtn.textContent=block.headerRowIdx===0?'ヘッダー解除':'1行目をヘッダーに';
       hdrBtn.onclick=()=>{ block.headerRowIdx=block.headerRowIdx===0?-1:0; commit(); renderResults(); };
-      const hint=document.createElement('span'); hint.className='pp-hint'; hint.textContent='行クリックで除外/復元 · 行頭◀▶でズレ補正 · 列見出しの⇇結合/＋追加/✕削除';
-      ppAct.append(hdrBtn,hint); pp.appendChild(ppAct);
+      const addRowBtn=document.createElement('button'); addRowBtn.className='btn btn-sm'; addRowBtn.textContent='＋行を追加';
+      addRowBtn.onclick=()=>addRow(block);
+      const hint=document.createElement('span'); hint.className='pp-hint'; hint.textContent='行クリックで除外/復元 · 行頭◀▶ずらし/✕削除 · 列見出しの⇇結合/＋追加/✕削除';
+      ppAct.append(hdrBtn,addRowBtn,hint); pp.appendChild(ppAct);
       div.appendChild(pp);
 
       // Table
@@ -811,9 +837,13 @@ function renderResults() {
         if(block.excluded?.has(ri)) tr.classList.add('excluded');
         tr.onclick=e=>{ if(e.target.tagName==='INPUT'||e.target.tagName==='BUTTON') return; if(block.excluded.has(ri))block.excluded.delete(ri);else block.excluded.add(ri); commit(); renderResults(); };
 
-        // 行頭のずらしボタン
+        // 行頭のずらし／削除ボタン
         const ctd=document.createElement('td'); ctd.className='ctrl-cell';
-        ctd.appendChild(makeRowShift(block,ri)); tr.appendChild(ctd);
+        const rc=makeRowShift(block,ri);
+        const dl=document.createElement('button'); dl.className='mini-btn'; dl.textContent='✕'; dl.title='この行を削除';
+        dl.onclick=e=>{ e.stopPropagation(); deleteRow(block,ri); };
+        rc.appendChild(dl);
+        ctd.appendChild(rc); tr.appendChild(ctd);
 
         for(let c=0;c<numCols;c++){
           const td=document.createElement('td');
