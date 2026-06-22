@@ -406,6 +406,7 @@ async function loadImage(file) {
   await new Promise(resolve => {
     const img = new Image();
     img.onload = async () => {
+      // 表示用キャンバス（最大1200pxに縮小）
       const MAX = 1200;
       const s = Math.min(1, MAX/Math.max(img.width, img.height));
       canvas.width = Math.round(img.width*s);
@@ -413,10 +414,17 @@ async function loadImage(file) {
       ctx.drawImage(img, 0, 0, canvas.width, canvas.height);
       URL.revokeObjectURL(url);
 
+      // OCR用は高解像度の別キャンバスで（小さい画像は2倍まで拡大／大きい画像は2400pxに抑制）
+      const OCR_MAX = 2400;
+      const os = Math.min(2, OCR_MAX/Math.max(img.width, img.height));
+      const oc = document.createElement('canvas');
+      oc.width = Math.round(img.width*os); oc.height = Math.round(img.height*os);
+      oc.getContext('2d').drawImage(img, 0, 0, oc.width, oc.height);
+
       // Auto OCR full image
       showOCRProgress('画像をOCR中…', 10);
-      const words = await runOCR(canvas);
-      pageItems[1] = wordsToItems(words);
+      const words = await runOCR(oc);
+      pageItems[1] = wordsToItems(words, s/os); // OCR座標→表示キャンバス座標へ換算
       pageMode[1] = 'ocr';
 
       document.getElementById('scale-info').textContent = Math.round(s*100)+'%';
@@ -551,8 +559,33 @@ async function extractSelection() {
 }
 
 /* ── Build blocks ── */
+// 文字高さの中央値（しきい値の基準）
+function medianHeight(items) {
+  const hs=items.map(i=>i.h).filter(h=>h>0).sort((a,b)=>a-b);
+  return hs.length ? hs[Math.floor(hs.length/2)] : 10;
+}
+// 縦の空白帯から列の境界を求める（画像OCR向け）
+function computeColBounds(items, medH) {
+  const minX=Math.min(...items.map(i=>i.x));
+  const maxX=Math.max(...items.map(i=>i.x+i.w));
+  const step=2, n=Math.ceil((maxX-minX)/step)+1;
+  const cov=new Uint8Array(n);
+  for(const it of items){
+    const a=Math.max(0,Math.floor((it.x-minX)/step));
+    const b=Math.min(n-1,Math.ceil((it.x+it.w-minX)/step));
+    for(let i=a;i<=b;i++) cov[i]=1;
+  }
+  const gapMin=Math.max(8, medH*0.9); // これ以上の連続空白を列区切りとみなす
+  const seps=[]; let run=0;
+  for(let i=0;i<n;i++){
+    if(!cov[i]) run++;
+    else { if(run*step>=gapMin) seps.push(minX+(i-run/2)*step); run=0; }
+  }
+  return [minX-1, ...seps];
+}
 function buildTableBlock(items, isOCR, page) {
-  const tol = isOCR ? 10 : 6;
+  const medH=medianHeight(items);
+  const tol = isOCR ? Math.max(6, medH*0.6) : 6;
   const sorted=[...items].sort((a,b)=>Math.abs(a.y-b.y)<tol?a.x-b.x:a.y-b.y);
   const lines=[]; let cur=[sorted[0]];
   for(let i=1;i<sorted.length;i++){
@@ -560,15 +593,20 @@ function buildTableBlock(items, isOCR, page) {
     else{lines.push(cur);cur=[sorted[i]];}
   }
   lines.push(cur);
-  const allX=items.map(it=>it.x);
-  const uniqX=[...new Set(allX.map(x=>Math.round(x)))].sort((a,b)=>a-b);
-  const gaps=[];
-  for(let i=1;i<uniqX.length;i++) gaps.push({mid:(uniqX[i-1]+uniqX[i])/2,size:uniqX[i]-uniqX[i-1]});
-  const dividers=gaps.filter(g=>g.size>=15).map(g=>g.mid).sort((a,b)=>a-b);
-  const bounds=[uniqX[0]-1,...dividers];
+  let bounds;
+  if(isOCR){
+    bounds=computeColBounds(items, medH);
+  } else {
+    const allX=items.map(it=>it.x);
+    const uniqX=[...new Set(allX.map(x=>Math.round(x)))].sort((a,b)=>a-b);
+    const gaps=[];
+    for(let i=1;i<uniqX.length;i++) gaps.push({mid:(uniqX[i-1]+uniqX[i])/2,size:uniqX[i]-uniqX[i-1]});
+    const dividers=gaps.filter(g=>g.size>=15).map(g=>g.mid).sort((a,b)=>a-b);
+    bounds=[uniqX[0]-1,...dividers];
+  }
   const rows=lines.map(line=>{
     const row=new Array(bounds.length).fill('');
-    for(const it of line){
+    for(const it of [...line].sort((a,b)=>a.x-b.x)){
       let ci=0; for(let b=bounds.length-1;b>=0;b--){if(it.x>=bounds[b]){ci=b;break;}}
       row[ci]=row[ci]?row[ci]+' '+it.text:it.text;
     }
